@@ -1,0 +1,15 @@
+{
+  "providers": {
+    "local": {
+      "models": [
+        { "id": "example-model", "contextWindow": 32768 },
+        { "id": "example-model-8k", "contextWindow": 8192 }
+      ]
+    },
+    "deepseek": {
+      "models": [
+        { "id": "deepseek-v4.1-flash", "contextWindow": 49152 }
+      ]
+    }
+  }
+}

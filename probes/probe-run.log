@@ -1,0 +1,8 @@
+[probe] factory called — extension loaded
+[probe] context messages=1
+[probe] tool_call tool=read id=call_8f2a919dc1d54d8a94c2ee5c
+[probe] tool_result tool=read chars=1299 estTokens=325 isError=false head="<README 前 1,300 字符>"
+[probe] context messages=3
+[probe] agent_end
+DONE
+

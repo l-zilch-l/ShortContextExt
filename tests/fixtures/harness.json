@@ -1,0 +1,32 @@
+{
+  "defaults": {
+    "minToolResultTokens": 1024,
+    "minUsefulFragmentTokens": 2048,
+    "dropSystemSections": ["docs", "skills"],
+    "debug": true
+  },
+  "models": {
+    "local/example-model": {
+      "window": 32768,
+      "reserveTokens": 16384,
+      "toleranceTokens": 4096,
+      "safetyTokens": 2048,
+      "tokenizer": null
+    },
+    "local/example-model-8k": {
+      "window": 8192,
+      "reserveTokens": 4096,
+      "toleranceTokens": 1024,
+      "safetyTokens": 1024,
+      "toolAllowlist": ["bash"],
+      "tokenizer": null
+    },
+    "deepseek/deepseek-v4.1-flash": {
+      "window": 49152,
+      "reserveTokens": 16384,
+      "toleranceTokens": 4096,
+      "safetyTokens": 2048,
+      "tokenizer": null
+    }
+  }
+}

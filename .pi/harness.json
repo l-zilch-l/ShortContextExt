@@ -1,0 +1,18 @@
+{
+  "_说明": "公开仓库的示例配置：每个 provider/modelId 一条，与 ~/.pi/agent/models.json 对应。实际使用时按自己的模型改写；tokenizer 为 null 表示没有分词表（扩展退回原生）。",
+  "defaults": {
+    "minToolResultTokens": 1024,
+    "minUsefulFragmentTokens": 2048,
+    "dropSystemSections": ["docs", "skills"],
+    "debug": true
+  },
+  "models": {
+    "local/example-model": {
+      "window": 32768,
+      "reserveTokens": 16384,
+      "toleranceTokens": 4096,
+      "safetyTokens": 2048,
+      "tokenizer": null
+    }
+  }
+}
