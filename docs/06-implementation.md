@@ -345,7 +345,11 @@ turn_end
 | `summaryMaxChars` | 4000 | 摘要字符上限（按行截断） |
 | `thinkingBlockRatio` | 0.2 | 压缩时取最近多大比例的思考块 |
 | `thinkingBudgetChars` | 6000 | 思考总字符上限（整块丢，不切半块） |
-| `debug` | false | 把判定细节打到 stdout（只有 `-p` 模式看得到） |
+| `debug` | false | 把判定细节写进日志文件（`DEBUG` 级）；**不写 stdout** |
+| `logFile` | null | 日志路径；null = `<pi agent 目录>/logs/harness.log`。扩展加载时读 `defaults` 里的值 |
+
+> 日志实现见 `ext/lib/log.js`：**一律写文件，不碰 stdout/stderr**——pi 的交互 TUI
+> 会被扩展打印的行盖住。配合 `logFile` / `PI_HARNESS_LOG` 换路径，超过 2 MiB 滚动成 `.log.1`。
 
 键控规则沿用 models.json：`*/modelId` → `provider/*` → `provider/modelId`，从宽到窄叠加。
 
@@ -355,6 +359,11 @@ turn_end
 约定是：**没有表就整体退回 pi 原生**——不做系统提示裁剪、不做工具裁剪，
 准入/拦截/压缩/输出夹紧各自的 `!tokenizer` 分支也全部关闭，首次命中告警一次
 （`warnNoTokenizer`）。
+
+**配了却装不上**（路径不存在、SentencePiece、自检炸了）走 `warnTokenizerUnusable`：
+记一条 `ERROR` + 界面提示一次，然后同样退回原生。不往上抛，是因为抛出去会让
+`context_with_system` / `before_provider_request` / `turn_end` 每个钩子各失败一次，
+同一个 stack 把日志刷满，而行为跟"没有表"完全一样。
 
 宁可不治理，也不要基于错误计数治理：`chars/4` 对中文/日志低估 30%~70%，
 低估的方向是"过线才发现"，8K 窗口下可能直接顶到 window。

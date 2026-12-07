@@ -366,7 +366,7 @@ node tests/unit-serialize.mjs   → 19 passed, 0 failed
 ## 11. llama.cpp + GGUF 端到端（2026-12-01）
 
 环境：`llama-local/local_model` @ `127.0.0.1:8080`，
-模型 `D:/models/SenseNova-Loop-9B-IQ4_XS.gguf`
+模型 `D:/models/example-model.gguf`
 （GGUF v3，`tokenizer.ggml.pre = "qwen35"`，**248,320 tokens / 247,587 merges**）。
 
 ### 11.1 分词表与 llama.cpp 逐字符对账
@@ -412,7 +412,7 @@ llama.cpp 的 `LLAMA_VOCAB_PRE_TYPE_QWEN35` = Qwen-2 规则 + 组合符（`\p{M}
 `tests/llamacpp-url-e2e.log`：
 
 ```
-[harness] tokenizer 来自 http://127.0.0.1:8080/tokenize → D:/models/SenseNova-Loop-9B-IQ4_XS.gguf
+[harness] tokenizer 来自 http://127.0.0.1:8080/tokenize → D:/models/example-model.gguf
 [harness] tokenizer 自检通过（http://127.0.0.1:8080/tokenize）
 [harness] admit pass ... cost=9602
 [harness] usage prompt=10206 ... predict=10195 residual=11
@@ -514,7 +514,7 @@ PASS  override 后计数与服务器一致
 `ignore_merges` 在这张表上没有造成计数差异（词表条目都能由合并规则得到）。
 
 > 端到端换用 **llama.cpp** 验证（当前在跑的引擎）：用
-> `tests/gen-hf-dir-from-gguf.mjs` 从 SenseNova 的 GGUF 反向生成一份 HF 形状目录
+> `tests/gen-hf-dir-from-gguf.mjs` 从示例模型的 GGUF 反向生成一份 HF 形状目录
 > （`pre_tokenizer` 是带 `(?i:)` 的 qwen35 正则、`merges` 为成对数组、
 > `ignore_merges=true`），`tokenizer` 指向它跑 pi：
 > `tests/llamacpp-hfdir-e2e.log`，`cost=9602`、`residual=+11`，与 URL / GGUF 路径一致。
@@ -531,3 +531,31 @@ PASS  override 后计数与服务器一致
 
 单测 `tests/unit-hf-tokenizer.mjs`：**21/21**（`(?i:)` 翻译、五种结构、解释不了时
 回退、`ignore_merges`、只有 `tokenizer.json` 的目录）。
+
+## 日志不再写终端（2026-12-07）
+
+**问题**：扩展每轮用 `console.log/warn/error` 输出判定细节，pi 的 TUI 把这些行直接画在界面上，
+把编辑框挤掉（pi 自己在 `dist/core/extensions/loader.js` 里也注明：扩展的 console 输出会画在交互 TUI 上）。
+
+**改法**：新增 `ext/lib/log.js`，所有日志追加到 `<pi agent 目录>/logs/harness.log`
+（默认 `~/.pi/agent/logs/harness.log`，超过 2 MiB 滚动成 `.1`）；`ext/` 里不再有任何 `console.*`
+（`probe.ts` 是一次性探针，不在加载列表里）。界面只在"需要你处理"的问题上用 `ctx.ui.notify`
+弹**一次**；重复异常在日志里也只记第一条（之后每 50 次记一条汇总）。
+
+**验证**（pi 1.6.1，模型指向未启动的 8080）：
+
+```powershell
+node "$env:USERPROFILE\.pi\agent\bin\pi-launcher.js" -p -a --no-session `
+  --provider example-provider --model example-model "reply DONE"
+```
+
+| 检查 | 结果 |
+|---|---|
+| 终端 stdout | **0 字节** |
+| 终端 stderr | 只有 pi 自己的 `Connection error.: connect ECONNREFUSED 127.0.0.1:8080` |
+| 日志文件 | 19 行：1 条 factory、1 条分词表 `ERROR`、每轮 2 行 `DEBUG` |
+| 重复异常 | 同一个分词表错误只写 1 条，不再每个钩子重复 |
+
+单测：`tests/unit-log.mjs` **15/15**（路径解析 / debug 门控 / 滚动 / 写失败不上抛 / 不回退 console）、
+`tests/smoke-no-stdout.mjs` **8/8**（真的 import `harness.ts`、调 factory、跑 9 个钩子，
+全程监听 stdout/stderr，一个字节都不许出现）。

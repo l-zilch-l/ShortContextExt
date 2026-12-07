@@ -1,10 +1,10 @@
 {
-  "_说明": "公开仓库的示例配置：每个 provider/modelId 一条，与 ~/.pi/agent/models.json 对应。实际使用时按自己的模型改写；tokenizer 为 null 表示没有分词表（扩展退回原生）。",
+  "_说明": "公开仓库的示例配置：每个 provider/modelId 一条，与 ~/.pi/agent/models.json 对应。实际使用时按自己的模型改写；tokenizer 为 null 表示没有分词表（扩展退回原生）。日志默认写 ~/.pi/agent/logs/harness.log，可用 logFile 改路径。",
   "defaults": {
     "minToolResultTokens": 1024,
     "minUsefulFragmentTokens": 2048,
     "dropSystemSections": ["docs", "skills"],
-    "debug": true
+    "debug": false
   },
   "models": {
     "local/example-model": {

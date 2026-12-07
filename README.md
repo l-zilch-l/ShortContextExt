@@ -28,8 +28,9 @@
 
 ## 设计原则
 
-- **无分词表不治理**：`tokenizer` 未配置或为 `null` 时，扩展整体退回 pi 原生行为（仅打印一次警告），不使用 `chars / 4` 等粗估方式做上下文治理决策。
-- **不静默降级**：配置了分词表但加载失败、格式不匹配或遇到不支持的类型（如 SentencePiece）时直接报错，不会猜测或静默回退。
+- **无分词表不治理**：`tokenizer` 未配置或为 `null` 时，扩展整体退回 pi 原生行为（界面提示一次 + 日志），不使用 `chars / 4` 等粗估方式做上下文治理决策。
+- **不静默降级**：配置了分词表但加载失败、格式不匹配或遇到不支持的类型（如 SentencePiece）时，记一条 `ERROR` 并提示一次，然后同样退回原生——不会猜测，也不会每轮重复抛异常。
+- **不写终端**：所有日志写 `~/.pi/agent/logs/harness.log`（`logFile` / `PI_HARNESS_LOG` 可改），pi 的交互界面不会被日志盖住。
 - **只改内存请求**：所有裁剪与准入改写仅作用于内存中的请求负载，不修改磁盘上的原始会话记录。
 
 ---
@@ -71,7 +72,7 @@
     "minToolResultTokens": 1024,
     "minUsefulFragmentTokens": 2048,
     "dropSystemSections": ["docs", "skills"],
-    "debug": true
+    "debug": false
   },
   "models": {
     "your-provider/your-model": {
@@ -86,6 +87,17 @@
 ```
 
 > 若使用独立打包发布版，也可从 **Releases** 下载最新的 `shortcontext-ext-*.zip`（包内附带部署文档、配置模板与自检工具）。
+
+### 3. 看日志
+
+扩展**不往终端打印任何东西**（pi 的 TUI 会被扩展的 stdout 盖住），所有日志写到：
+
+```text
+~/.pi/agent/logs/harness.log
+```
+
+`debug: true` 才有判定细节；单个文件超过 2 MiB 自动滚动成 `harness.log.1`。
+路径可用配置项 `logFile` 或环境变量 `PI_HARNESS_LOG` 改。界面只在需要你处理的问题上弹一次通知。
 
 ---
 

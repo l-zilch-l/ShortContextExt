@@ -9,10 +9,10 @@
  * 键的格式与 `models.json` 一致：`provider/modelId`。
  * 还支持两种通配，从宽到窄叠加：
  *   `*&#47;modelId`     同一个模型在多个 provider 下（example-ov / example-provider-rs / example-provider）
- *   `provider/*`     同一个 provider 下的窗口预设（ds-8k / ds-48k）
+ *   `provider/*`     同一个 provider 下的窗口预设（example-8k / example-48k）
  *
  * 为什么要按模型键控：同一个模型可以在不同 provider 下带不同的窗口
- * （`ds-8k` / `ds-48k` 是同一个 `deepseek-v4.1-flash`），压缩线必须跟着窗口变。
+ * （`example-8k` / `example-48k` 是同一个 `deepseek-v4.1-flash`），压缩线必须跟着窗口变。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath, join } from "node:path";
@@ -57,10 +57,16 @@ const FIELDS = {
      */
     dropSystemSections: { kind: "object", def: ["docs", "skills"] },
     /**
-     * 是否把准入控制的判定细节打到控制台。
-     * 只在 `-p` 模式下可见（交互 TUI 会盖掉 stdout），平时保持 false。
+     * 是否把准入控制的判定细节写进日志文件。
+     * **不写终端**：pi 的 TUI 会被扩展的 stdout 盖住（`ext/lib/log.js` 有说明）。
+     * 平时保持 false；排查数字时打开，然后看 `logFile`。
      */
     debug: { kind: "boolean", def: false },
+    /**
+     * 日志文件路径；null = `<pi agent 目录>/logs/harness.log`
+     * （默认 `~/.pi/agent/logs/harness.log`）。只认 `defaults` 里的值：扩展加载时读一次。
+     */
+    logFile: { kind: "string", def: null },
     // ---- 思考保留（压缩输入）----
     /** 只把最近这么大比例的思考块送给摘要器。 */
     thinkingBlockRatio: { kind: "number", def: 0.2 },

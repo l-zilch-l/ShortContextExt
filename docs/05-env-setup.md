@@ -281,6 +281,9 @@ Hint: Start without extensions using "pi -ne".
 交互模式下 stdout 被 TUI 接管，`console.log` 会画花屏/被重绘覆盖。
 验证阶段一律用 `-p`。要长期留痕就自己写文件，不要依赖控制台。
 
+> **已改（2026-12-07）**：扩展现在把全部日志写进 `~/.pi/agent/logs/harness.log`
+> （`ext/lib/log.js`），终端上不再有任何输出，TUI 不会再被盖住。
+
 ### 坑 6：别 import 白名单外的模块
 
 只有下列模块能 import（`virtual-modules.js:14-41`）：

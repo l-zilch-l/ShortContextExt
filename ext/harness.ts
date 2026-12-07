@@ -16,6 +16,7 @@ import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@earendil-
 import { admitToolResult, narrowerRetryHint } from "./lib/admission.js";
 import { countPayloadTokens, countSystemExtras, findCutEntryId, measureContext, messagesBefore } from "./lib/accounting.js";
 import { harnessConfigFor, harnessThresholds, loadHarnessConfig } from "./lib/harness-config.js";
+import { configureLog, logDebug, logError, logFilePath, logInfo, logWarn, setDebugLogging } from "./lib/log.js";
 import { buildSummaryPrompt, clampSummary, contentText, serializeConversation, SUMMARIZATION_SYSTEM_PROMPT } from "./lib/serialize.js";
 import { detectPrePattern } from "./lib/pre-detect.js";
 import { countToolResultTokens, loadTokenizer, readGgufRanks, setPrePatternOverride } from "./lib/tokenizer.js";
@@ -24,6 +25,68 @@ import { isHttpSource, normalizeTokenizerBase, resolveTokenizerUrl, selfCheckTok
 const TAG = "[harness]";
 /** pi 默认的 reserveTokens（docs/04-inherited-facts.md §9）。配置没写时用它兜底。 */
 const DEFAULT_RESERVE_TOKENS = 16384;
+
+// ---------------------------------------------------------------------------
+// 输出纪律：**不写 stdout/stderr**，日志进文件，界面只弹一次性通知
+// ---------------------------------------------------------------------------
+/** 已经提示过的 key：同一个问题只弹一次，其余只进日志。 */
+const notified = new Set<string>();
+
+function logFileHint(): string {
+	const path = logFilePath();
+	return path ? `（详见 ${path}）` : "";
+}
+
+/**
+ * 一次性 UI 提示。
+ *
+ * 为什么需要：日志改到文件以后，配置错了不会再有 `[harness]` 行打在终端上，
+ * 用户需要一个看得见的信号。pi 的 `ui.notify` 由 TUI 自己渲染，不会盖住界面；
+ * 但重复弹窗同样烦人，所以按 key 去重（一次进程内同一问题只弹一次）。
+ */
+function notifyOnce(
+	ctx: ExtensionContext | undefined,
+	key: string,
+	message: string,
+	level: "info" | "warning" | "error" = "warning",
+): void {
+	if (notified.has(key))
+		return;
+	notified.add(key);
+	try {
+		if (ctx?.hasUI && typeof ctx.ui?.notify === "function")
+			ctx.ui.notify(`${TAG} ${message}`, level);
+	}
+	catch {
+		// UI 不可用（`-p` / JSON 模式）时只留日志
+	}
+}
+
+/** 钩子里的异常统一处理：写日志 + 弹一次提示（提示里带日志路径）。 */
+function reportHookError(ctx: ExtensionContext | undefined, what: string, error: unknown): void {
+	const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+	logErrorDeduped(what, detail);
+	notifyOnce(ctx, `hook-error:${what}`, `${what}${logFileHint()}`, "error");
+}
+
+/** 同一异常（按"位置 + 首行"）重复出现时，每 {@link ERROR_REPEAT_LOG} 次才记一条。 */
+const errorSeen = new Map<string, number>();
+const ERROR_REPEAT_LOG = 50;
+
+/**
+ * 会重复触发的错误：钩子每轮都失败时（例如配置一直是坏的），
+ * 每次都写完整 stack 会把日志刷成几 MB，也会把真正有用的行挤掉。
+ * 第一次记完整内容，之后每 50 次记一条汇总。
+ */
+function logErrorDeduped(what: string, detail: string): void {
+	const key = `${what}:${detail.split("\n")[0]}`;
+	const count = (errorSeen.get(key) ?? 0) + 1;
+	errorSeen.set(key, count);
+	if (count === 1)
+		logError(`${TAG} ${what}：${detail}`);
+	else if (count % ERROR_REPEAT_LOG === 0)
+		logError(`${TAG} ${what}：同一异常已重复 ${count} 次（首行同上），之后每 ${ERROR_REPEAT_LOG} 次记一条`);
+}
 
 // ---------------------------------------------------------------------------
 // tokenizer 写成 http://ip:port 时：启动时解析一次，热路径仍然读本地表
@@ -48,7 +111,7 @@ function resolvedTokenizerSource(source: string | null | undefined): string | un
  * 端口写法的一次性预热：`/props` 拿 model_path → 存起来 → 作废 state 让它重载。
  * 顺便用 `/tokenize` 抽样自检，确认本地表的 pre 规则没选错。
  */
-async function ensureHttpTokenizer(model: any): Promise<void> {
+async function ensureHttpTokenizer(model: any, ctx?: ExtensionContext): Promise<void> {
 	const source = harnessConfigFor(model).tokenizer;
 	if (!isHttpSource(source) || httpTokenizerPaths.has(source) || httpTokenizerFailed.has(source))
 		return;
@@ -64,7 +127,7 @@ async function ensureHttpTokenizer(model: any): Promise<void> {
 		const modelPath = await pending;
 		httpTokenizerPaths.set(source, modelPath);
 		state = undefined; // 让下一次 stateFor 用解析出来的路径重建
-		console.warn(`${TAG} tokenizer 来自 ${source} → ${modelPath}`);
+		logInfo(`${TAG} tokenizer 来自 ${source} → ${modelPath}`);
 		let loaded;
 		try {
 			loaded = loadTokenizer(modelPath);
@@ -78,32 +141,43 @@ async function ensureHttpTokenizer(model: any): Promise<void> {
 			const detected = await detectPrePattern({ base: normalizeTokenizerBase(source), ranks, pre: meta.pre });
 			setPrePatternOverride(modelPath, detected.name);
 			state = undefined;
-			console.warn(`${TAG} tokenizer 预切分自动识别：${JSON.stringify(meta.pre)} → ${detected.name}`
+			logWarn(`${TAG} tokenizer 预切分自动识别：${JSON.stringify(meta.pre)} → ${detected.name}`
 				+ (detected.ambiguous ? `（${detected.ambiguous.join(" / ")} 在这组样本上等价）` : ""));
 			loaded = loadTokenizer(modelPath);
 		}
 		try {
 			const check = await selfCheckTokenizer(source, loaded);
 			if (check.ok)
-				console.log(`${TAG} tokenizer 自检通过（${source}）`);
-			else
-				console.warn(`${TAG} tokenizer 自检不一致（${source}）：${JSON.stringify(check.mismatches ?? check.reason)}`);
+				log(`${TAG} tokenizer 自检通过（${source}）`);
+			else {
+				logError(`${TAG} tokenizer 自检不一致（${source}）：${JSON.stringify(check.mismatches ?? check.reason)}`);
+				notifyOnce(ctx, `tokenizer-selfcheck:${source}`, `分词表自检与引擎不一致，计数可能偏小${logFileHint()}`, "error");
+			}
 		}
 		catch (error) {
-			console.warn(`${TAG} tokenizer 自检失败：${error instanceof Error ? error.message : String(error)}`);
+			logWarn(`${TAG} tokenizer 自检失败：${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	catch (error) {
 		httpTokenizerFailed.add(source);
-		console.error(`${TAG} tokenizer 初始化失败（${source}）：${error instanceof Error ? error.message : String(error)}；本次不做精确计数`);
+		const detail = error instanceof Error ? error.message : String(error);
+		warnTokenizerUnusable(modelKey(model), source, detail, ctx);
 	}
 }
 
 let debug = false;
 
+/** 调试开关同时喂给 logger；logger 里还会再拦一次，直接调 `logDebug` 也不会漏。 */
+function setDebug(value: boolean): void {
+	debug = value;
+	setDebugLogging(value);
+}
+
+/** 判定细节日志（`debug: true` 才记），只进文件。 */
 function log(message: string): void {
-	if (debug)
-		console.log(`${TAG} ${message}`);
+	if (!debug)
+		return;
+	logDebug(`${TAG} ${message}`);
 }
 
 interface ModelState {
@@ -197,15 +271,34 @@ const warnedNoTokenizer = new Set<string>();
  * 没有分词表时的约定（③）：扩展**整体**退回 pi 原生状态，不只是准入。
  * 不做系统提示裁剪、不做工具裁剪、不拦不压不夹——只在第一次命中时告警一次。
  */
-function warnNoTokenizer(key: string, configured: unknown): void {
+function warnNoTokenizer(key: string, configured: unknown, ctx?: ExtensionContext): void {
 	if (warnedNoTokenizer.has(key))
 		return;
 	warnedNoTokenizer.add(key);
-	console.warn(
-		`${TAG} ${key} 没有分词表（tokenizer=${configured === "approx" ? "approx" : "null"}）：`
+	const source = typeof configured === "string" && configured.length > 0
+		? configured
+		: configured === "approx" ? "approx" : "null";
+	logWarn(
+		`${TAG} ${key} 没有分词表（tokenizer=${source}）：`
 		+ "扩展全部功能关闭，退回 pi 原生状态"
 		+ "（系统提示裁剪 / 工具裁剪 / 准入 / 拦截 / 压缩 / 输出夹紧都不生效）。配好 tokenizer 后自动恢复。",
 	);
+	notifyOnce(ctx, `no-tokenizer:${key}`, `${key} 没有可用的分词表，上下文治理已关闭${logFileHint()}`, "warning");
+}
+
+/**
+ * 分词表**配了却装不上**：报一次、提示一次，然后按 ③ 退回 pi 原生。
+ *
+ * 为什么不再往上抛：抛出去只能让每个钩子各失败一次（`context_with_system`、
+ * `before_provider_request`、`turn_end` 都会抛），日志被同一个 stack 刷满，
+ * 而行为上跟"没有分词表"完全一样（都不治理）。所以这里报一次就收。
+ *
+ * 仍然**不静默**：日志是 `ERROR`，界面弹一次通知；只是不再每轮重复。
+ */
+function warnTokenizerUnusable(key: string, source: unknown, detail: string, ctx?: ExtensionContext): void {
+	warnedNoTokenizer.add(key); // 避免紧接着的 warnNoTokenizer 再报一遍
+	logError(`${TAG} ${key} 分词表不可用（tokenizer=${String(source)}）：${detail}；退回 pi 原生，本次不做精确计数`);
+	notifyOnce(ctx, `tokenizer-unusable:${key}`, `${key} 分词表不可用，上下文治理已关闭${logFileHint()}`, "error");
 }
 
 /**
@@ -213,7 +306,7 @@ function warnNoTokenizer(key: string, configured: unknown): void {
  * 没有显式条目（也没有 `*&#47;id` / `provider/*` 通配）时提醒一次——
  * 否则会静默落到 defaults + 内置默认，window/reserve/tokenizer 都不是预期的。
  */
-function warnIfUnconfigured(model: any): void {
+function warnIfUnconfigured(model: any, ctx?: ExtensionContext): void {
 	const key = modelKey(model);
 	if (warnedModels.has(key))
 		return;
@@ -229,23 +322,30 @@ function warnIfUnconfigured(model: any): void {
 	if (wildcards.some((candidate) => models[candidate]))
 		return;
 	warnedModels.add(key);
-	console.warn(`${TAG} ${key} 没有在 harness 配置里声明，正使用 defaults + 内置默认（window/reserve/tokenizer 可能不是你要的）`);
+	logWarn(`${TAG} ${key} 没有在 harness 配置里声明，正使用 defaults + 内置默认（window/reserve/tokenizer 可能不是你要的）`);
+	notifyOnce(ctx, `unconfigured:${key}`, `${key} 没有 harness 配置，正在用 defaults${logFileHint()}`, "warning");
 }
 
-function stateFor(model: any): ModelState {
+function stateFor(model: any, ctx?: ExtensionContext): ModelState {
 	const key = modelKey(model);
 	if (state?.key === key)
 		return state;
-	warnIfUnconfigured(model);
+	warnIfUnconfigured(model, ctx);
 	const config = harnessConfigFor(model);
 	let tokenizer: ModelState["tokenizer"];
 	const source = resolvedTokenizerSource(config.tokenizer);
 	if (source && source !== "approx") {
-		// 配了却装不上必须抛——静默退回 chars/4 比缺表更危险（误差方向是低估）。
-		tokenizer = loadTokenizer(source);
+		// 配了却装不上必须报——静默退回 chars/4 比缺表更危险（误差方向是低估）。
+		// 但只报一次，然后按"没有分词表"处理（原生），不每轮抛异常。
+		try {
+			tokenizer = loadTokenizer(source);
+		}
+		catch (error) {
+			warnTokenizerUnusable(key, source, error instanceof Error ? error.message : String(error), ctx);
+		}
 	}
 	state = { key, config, tokenizer };
-	debug = Boolean(config.debug);
+	setDebug(Boolean(config.debug));
 	admittedThisBatch.clear();
 	batchOwner = undefined;
 	predictedContext = undefined;
@@ -259,10 +359,10 @@ function stateFor(model: any): ModelState {
 		const before = model.contextWindow;
 		try {
 			model.contextWindow = config.window;
-			console.warn(`${TAG} window 上调：${key} ${before} → ${config.window}（models.json 声明偏小，按配置放宽）`);
+			logWarn(`${TAG} window 上调：${key} ${before} → ${config.window}（models.json 声明偏小，按配置放宽）`);
 		}
 		catch {
-			console.error(`${TAG} 模型 ${key} 被冻结，无法校正 contextWindow；pi 仍按 ${before} 算`);
+			logError(`${TAG} 模型 ${key} 被冻结，无法校正 contextWindow；pi 仍按 ${before} 算`);
 		}
 	}
 	else if (config.window && config.window < model.contextWindow) {
@@ -270,7 +370,7 @@ function stateFor(model: any): ModelState {
 		log(`window 策略收窄：${key} pi=${model.contextWindow} 本扩展=${config.window}（line 按后者算）`);
 	}
 	if (!tokenizer)
-		warnNoTokenizer(key, config.tokenizer);
+		warnNoTokenizer(key, config.tokenizer, ctx);
 	const { line, ceiling } = harnessThresholds(window, config, DEFAULT_RESERVE_TOKENS);
 	log(
 		`模型 ${key}：window=${window} line=${line} ceiling=${ceiling} ` +
@@ -335,7 +435,7 @@ function admit(event: ToolResultEvent, ctx: ExtensionContext): { content: any } 
 	if (!model)
 		return undefined;
 
-	const current = stateFor(model);
+	const current = stateFor(model, ctx);
 	const tokenizer = current.tokenizer;
 	if (!tokenizer) {
 		// 没有分词表就不猜。估算会低估，而低估的方向是"过线才发现"。
@@ -427,7 +527,7 @@ function blockOverLine(event: any, ctx: ExtensionContext): { block: true; reason
 	const model = ctx.model;
 	if (!model)
 		return undefined;
-	const current = stateFor(model);
+	const current = stateFor(model, ctx);
 	if (!current.config.blockToolsOverLine || !current.tokenizer)
 		return undefined;
 
@@ -478,7 +578,7 @@ async function customCompaction(event: any, ctx: ExtensionContext) {
 	const model = ctx.model;
 	if (!model)
 		return undefined;
-	const current = stateFor(model);
+	const current = stateFor(model, ctx);
 	if (!current.config.customCompaction || !current.tokenizer)
 		return undefined;
 
@@ -569,7 +669,7 @@ async function boundaryCompaction(ctx: ExtensionContext): Promise<{ entries: any
 	const model = ctx.model;
 	if (!model)
 		return undefined;
-	const current = stateFor(model);
+	const current = stateFor(model, ctx);
 	if (!current.config.compactWhenOverLine || !current.tokenizer)
 		return undefined;
 
@@ -633,7 +733,7 @@ function clampOutputBudget(ctx: ExtensionContext, payload: any): void {
 	const model = ctx.model;
 	if (!model || !payload || typeof payload !== "object")
 		return;
-	const current = stateFor(model);
+	const current = stateFor(model, ctx);
 	if (!current.tokenizer)
 		return;
 	const field = ["max_completion_tokens", "max_tokens", "max_output_tokens"]
@@ -656,15 +756,26 @@ function clampOutputBudget(ctx: ExtensionContext, payload: any): void {
 }
 
 export default function harness(pi: ExtensionAPI): void {
-	console.log(`${TAG} factory called — 上下文治理扩展已加载（阶段 1–5）`);
-	// debug 可能配在 defaults 里（不按模型键控），factory 阶段先看一眼，
-	// 否则第一次 message_end 时还没有模型事件、debug 还没被 stateFor 设置。
+	// **先配日志，再写任何东西。**
+	// 扩展绝不写 stdout/stderr：pi 的交互 TUI 会被打印的行盖住（挤掉编辑框）。
+	// `debug` / `logFile` 可能配在 defaults 里（不按模型键控），这里先读一次。
+	const cwd = process.cwd();
+	let startupConfig: ReturnType<typeof harnessConfigFor> | undefined;
+	let configError: unknown;
 	try {
-		debug = Boolean(harnessConfigFor(undefined).debug);
+		startupConfig = harnessConfigFor(undefined, cwd);
 	}
-	catch {
-		// 配置坏了不在这里炸：stateFor 会带着上下文抛。
+	catch (error) {
+		// 配置坏了不在这里炸：stateFor 会带着上下文抛，由各钩子的 catch 报出来。
+		configError = error;
 	}
+	configureLog({ file: startupConfig?.logFile ?? null, debug: Boolean(startupConfig?.debug), cwd });
+	setDebug(Boolean(startupConfig?.debug));
+	logInfo(
+		`${TAG} factory called — 上下文治理扩展已加载（阶段 1–5）；cwd=${cwd}；日志=${logFilePath() ?? "(未启用)"}`,
+	);
+	if (configError)
+		logError(`${TAG} 读取 harness 配置失败：${configError instanceof Error ? configError.message : String(configError)}`);
 
 	// 对账探针：用服务端返回的 usage 校验我们自己的记账。
 	// 口径：请求的 prompt = totalTokens − output（`input` 是**非缓存**部分，
@@ -698,8 +809,8 @@ export default function harness(pi: ExtensionAPI): void {
 			if (!model)
 				return undefined;
 			// tokenizer 配成 http://ip:port 时，这里做一次性解析（之后热路径全走本地表）。
-			await ensureHttpTokenizer(model);
-			const current = stateFor(model);
+			await ensureHttpTokenizer(model, ctx);
+			const current = stateFor(model, ctx);
 			// ③ 没有分词表：整体退回原生，连系统提示裁剪/工具裁剪也不做。
 			if (!current.tokenizer)
 				return undefined;
@@ -715,7 +826,7 @@ export default function harness(pi: ExtensionAPI): void {
 			return { messages };
 		}
 		catch (error) {
-			console.error(`${TAG} 系统提示词改写异常，原样放行：${error instanceof Error ? error.message : String(error)}`);
+			reportHookError(ctx, "系统提示词改写异常，原样放行", error);
 			return undefined;
 		}
 	});
@@ -726,7 +837,7 @@ export default function harness(pi: ExtensionAPI): void {
 			clampOutputBudget(ctx, (event as any).payload);
 		}
 		catch (error) {
-			console.error(`${TAG} 输出预算夹紧异常，原样放行：${error instanceof Error ? error.message : String(error)}`);
+			reportHookError(ctx, "输出预算夹紧异常，原样放行", error);
 		}
 		return undefined;
 	});
@@ -736,7 +847,7 @@ export default function harness(pi: ExtensionAPI): void {
 			return await customCompaction(event, ctx);
 		}
 		catch (error) {
-			console.error(`${TAG} 自定义压缩失败，交回 pi 默认压缩：${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+			reportHookError(ctx, "自定义压缩失败，交回 pi 默认压缩", error);
 			return undefined;
 		}
 	});
@@ -759,17 +870,21 @@ export default function harness(pi: ExtensionAPI): void {
 			return await boundaryCompaction(ctx);
 		}
 		catch (error) {
-			console.error(`${TAG} turn_end 抢先压缩失败：${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+			reportHookError(ctx, "turn_end 抢先压缩失败", error);
 			return undefined;
 		}
 	});
 
-	pi.on("session_compact_failed", (event) => {
-		console.error(`${TAG} 压缩失败/取消：${JSON.stringify({
+	pi.on("session_compact_failed", (event, ctx) => {
+		const detail = {
 			reason: (event as any).reason,
 			aborted: (event as any).aborted,
 			errorMessage: (event as any).errorMessage,
-		})}`);
+		};
+		logError(`${TAG} 压缩失败/取消：${JSON.stringify(detail)}`);
+		// 用户主动取消（Esc / abort）不弹窗，只在日志里留痕。
+		if (!detail.aborted)
+			notifyOnce(ctx, "compact-failed", `上下文压缩失败${logFileHint()}`, "error");
 	});
 
 	// 压缩之后旧锚点作废，对账探针从下一轮重新开始。
@@ -784,7 +899,7 @@ export default function harness(pi: ExtensionAPI): void {
 			return blockOverLine(event, ctx);
 		}
 		catch (error) {
-			console.error(`${TAG} 过线拦截异常，放行本次调用：${error instanceof Error ? error.message : String(error)}`);
+			reportHookError(ctx, "过线拦截异常，放行本次调用", error);
 			return undefined;
 		}
 	});
@@ -795,7 +910,7 @@ export default function harness(pi: ExtensionAPI): void {
 		}
 		catch (error) {
 			// 钩子抛错会中断工具管线，代价远大于放行一条超预算的结果。
-			console.error(`${TAG} 准入控制异常，放行原结果：${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+			reportHookError(ctx, "准入控制异常，放行原结果", error);
 			return undefined;
 		}
 	});
