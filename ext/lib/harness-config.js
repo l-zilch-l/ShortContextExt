@@ -9,10 +9,10 @@
  * 键的格式与 `models.json` 一致：`provider/modelId`。
  * 还支持两种通配，从宽到窄叠加：
  *   `*&#47;modelId`     同一个模型在多个 provider 下（example-ov / example-provider-rs / example-provider）
- *   `provider/*`     同一个 provider 下的窗口预设（example-8k / example-48k）
+ *   `provider/*`     同一个 provider 下的窗口预设（ds-8k / ds-48k）
  *
  * 为什么要按模型键控：同一个模型可以在不同 provider 下带不同的窗口
- * （`example-8k` / `example-48k` 是同一个 `deepseek-v4.1-flash`），压缩线必须跟着窗口变。
+ * （`ds-8k` / `ds-48k` 是同一个 `deepseek-v4.1-flash`），压缩线必须跟着窗口变。
  */
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve as resolvePath, join } from "node:path";
